@@ -194,5 +194,7 @@ omiGlass/.expo
 
 # Logs
 /backend/logs/
+/backend/data/*
+!/backend/data/README.md
 app/.fvm/
 app/android/.kotlin/
