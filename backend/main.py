@@ -46,7 +46,9 @@ class OmiCompanionSystem:
         self.vision_processor = VisionProcessor()
         self.ollama_client = OllamaClient(self.config.ollama_url)
         self.omi_client = OmiClient(self.config.omi_api_key, self.config.omi_api_url) if self.config.omi_api_key else None
-        self.event_logger = EventLogger()
+        self.event_logger = EventLogger(
+            self.config.database_path, self.config.json_backup_path
+        )
         
         # System state
         self.connected_devices: Dict[str, dict] = {}

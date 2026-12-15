@@ -493,8 +493,14 @@ flowchart LR
   BLE --> Media[Decode and local STT/CV]
   Media --> Events[Transcript and event records]
   Events --> API[Authenticated local API]
-  API --> Memory[Optional Companion Memory sync]
+  API -. planned .-> Memory[Companion Memory sync]
 ```
+
+Companion Memory sync is not implemented. The backend writes captured events to
+its local SQLite database and serves them through its authenticated API, but
+it does not send them to Memory. The repository has no Memory endpoint/key
+configuration or Omi event mapping and retry contract. Device operators should
+back up the local data directory until that integration is built and verified.
 
 ## Architecture Components
 
