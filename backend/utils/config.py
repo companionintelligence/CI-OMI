@@ -115,6 +115,10 @@ class SystemConfig:
     omi_api_key: str = os.getenv("OMI_API_KEY", "")
     omi_api_url: str = os.getenv("OMI_API_URL", "https://api.omi.me")
     omi_api_timeout: int = int(os.getenv("OMI_API_TIMEOUT", "30"))
+
+    # Companion Memory event delivery is opt-in. Set both and restart.
+    memory_events_url: str = os.getenv("COMPANION_MEMORY_EVENTS_URL", "")
+    memory_api_key: str = os.getenv("COMPANION_MEMORY_API_KEY", "")
     
     # Logging Configuration
     log_level: str = os.getenv("LOG_LEVEL", "INFO")

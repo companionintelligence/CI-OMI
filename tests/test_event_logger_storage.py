@@ -39,3 +39,6 @@ def test_backend_passes_configured_storage_paths_to_logger(main_module):
         system.config.database_path,
         system.config.json_backup_path,
     )
+    assert main_module.EventLogger.call_args.kwargs == {
+        "memory_sync_enabled": bool(system.config.memory_events_url.strip()),
+    }

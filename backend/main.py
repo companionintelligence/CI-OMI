@@ -6,6 +6,7 @@ import asyncio
 import logging
 import json
 import uuid
+from contextlib import suppress
 from datetime import datetime
 from typing import Dict, List, Optional
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from vision.processor import VisionProcessor
 from ai.ollama_client import OllamaClient
 from ai.omi_client import OmiClient
 from utils.event_logger import EventLogger
+from utils.memory_sync import MemorySync
 from utils.config import SystemConfig
 from utils import auth
 
@@ -47,8 +49,10 @@ class OmiCompanionSystem:
         self.ollama_client = OllamaClient(self.config.ollama_url)
         self.omi_client = OmiClient(self.config.omi_api_key, self.config.omi_api_url) if self.config.omi_api_key else None
         self.event_logger = EventLogger(
-            self.config.database_path, self.config.json_backup_path
+            self.config.database_path, self.config.json_backup_path,
+            memory_sync_enabled=bool(self.config.memory_events_url.strip()),
         )
+        self.memory_sync_task = None
         
         # System state
         self.connected_devices: Dict[str, dict] = {}
@@ -174,6 +178,8 @@ class OmiCompanionSystem:
         @router.put("/api/config")
         async def update_config(config_updates: dict):
             """Update system configuration"""
+            if {"memory_events_url", "memory_api_key"} & config_updates.keys():
+                raise HTTPException(status_code=400, detail="Memory sync settings require a restart")
             try:
                 for key, value in config_updates.items():
                     if hasattr(self.config, key):
@@ -898,7 +904,7 @@ class OmiCompanionSystem:
         await self.event_logger.log_event(event)
         await self.broadcast_to_websockets({"type": "transcription", "data": event})
         
-        logger.info(f"💬 Transcription: {transcription[:50]}...")
+        logger.info("Transcription event recorded")
     
     async def audio_processing_loop(self):
         """Main audio processing loop"""
@@ -936,12 +942,25 @@ def create_app():
     async def startup_event():
         logger.info("🚀 Application starting up...")
         auth.log_configuration_state()
+        events_url = system.config.memory_events_url.strip()
+        api_key = system.config.memory_api_key.strip()
+        if events_url or api_key:
+            if not events_url or not api_key:
+                raise ValueError("Set both COMPANION_MEMORY_EVENTS_URL and COMPANION_MEMORY_API_KEY")
+            worker = MemorySync(system.event_logger, events_url, api_key)
+            await system.event_logger.initialize()
+            system.memory_sync_task = asyncio.create_task(worker.run())
     
     @system.app.on_event("shutdown")
     async def shutdown_event():
         logger.info("🛑 Application shutting down...")
+        if system.memory_sync_task is not None:
+            system.memory_sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await system.memory_sync_task
         if system.system_running:
             await system.stop_capture_system()
+        await system.event_logger.close()
     
     return system.app
 
