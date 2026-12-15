@@ -492,15 +492,27 @@ flowchart LR
   Wearable[OMI DevKit or glasses] --> BLE[BLE and audio receiver]
   BLE --> Media[Decode and local STT/CV]
   Media --> Events[Transcript and event records]
-  Events --> API[Authenticated local API]
-  API -. planned .-> Memory[Companion Memory sync]
+  Events --> SQLite[Private SQLite event store]
+  SQLite --> API[Authenticated local API]
+  SQLite --> Sync[Durable retry worker]
+  Sync --> Memory[Companion Memory events API]
 ```
 
-Companion Memory sync is not implemented. The backend writes captured events to
-its local SQLite database and serves them through its authenticated API, but
-it does not send them to Memory. The repository has no Memory endpoint/key
-configuration or Omi event mapping and retry contract. Device operators should
-back up the local data directory until that integration is built and verified.
+Companion Memory event sync is opt-in. Set both `COMPANION_MEMORY_EVENTS_URL`
+(the full HTTPS `/v1/events` or `/api/v1/events` URL) and
+`COMPANION_MEMORY_API_KEY` (a key for the target Memory account with capture and
+write access) in `.env`, then restart. Plain HTTP is accepted only on loopback.
+The worker scans existing local events as well as new ones, posts at most 25 at
+a time with stable Omi source IDs, and records acknowledgements in the same
+SQLite database. Network errors, malformed receipts, and individually rejected
+events stay local for retry. Runtime retention preserves unsent events while
+sync is enabled. Back up the private data directory to survive host loss.
+
+The events API receives event metadata and transcript text in JSON; this does
+not upload audio files or camera frames. The backend does not log transcript
+text during sync. Existing Omi timestamps without a timezone are interpreted
+in the host's local timezone before upload. The sync contract is covered by
+mocked tests; a live Memory account and physical device have not been tested.
 
 ## Architecture Components
 

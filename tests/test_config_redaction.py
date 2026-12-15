@@ -80,6 +80,7 @@ class TestSecretDetection:
 
     def test_the_known_credential_is_detected(self):
         assert "omi_api_key" in SystemConfig().secret_field_names()
+        assert "memory_api_key" in SystemConfig().secret_field_names()
 
     def test_ordinary_fields_are_not_detected(self):
         names = SystemConfig().secret_field_names()
@@ -122,9 +123,12 @@ class TestToPublicDict:
     """SystemConfig.to_public_dict()"""
 
     def test_secret_value_is_absent(self, config_with_secret):
+        config_with_secret.memory_api_key = "memory-key-do-not-leak"
         public = config_with_secret.to_public_dict()
         assert "omi_api_key" not in public
+        assert "memory_api_key" not in public
         assert SECRET_VALUE not in str(public)
+        assert "memory-key-do-not-leak" not in str(public)
 
     def test_indicator_reports_configured(self, config_with_secret):
         assert config_with_secret.to_public_dict()["omi_api_key_configured"] is True
@@ -174,6 +178,14 @@ class TestEndpointsDoNotLeak:
         assert "omi_api_key" not in config
         assert config["omi_api_key_configured"] is True
         assert SECRET_VALUE not in response.text
+
+    def test_memory_destination_cannot_change_without_restart(self, client, api_key):
+        response = client.put(
+            "/api/config",
+            json={"memory_events_url": "https://other.example/v1/events"},
+            headers={auth.API_KEY_HEADER_NAME: api_key},
+        )
+        assert response.status_code == 400
 
     def test_config_broadcast_redacts_the_credential(self, client, api_key):
         """The same payload goes out over /ws/live to every listener"""

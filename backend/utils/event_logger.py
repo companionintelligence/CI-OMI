@@ -11,6 +11,7 @@ from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta
 from dataclasses import dataclass
 import os
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -31,9 +32,11 @@ class EventSchema:
 class EventLogger:
     """Manages event logging and storage"""
     
-    def __init__(self, db_path: str = "data/events.db", backup_path: str = "data/events_backup.json"):
+    def __init__(self, db_path: str = "data/events.db", backup_path: str = "data/events_backup.json",
+                 memory_sync_enabled: bool = False):
         self.db_path = db_path
         self.backup_path = backup_path
+        self.memory_sync_enabled = memory_sync_enabled
         self.db: Optional[aiosqlite.Connection] = None
         
         # Ensure data directory exists
@@ -51,6 +54,8 @@ class EventLogger:
     
     async def initialize(self):
         """Initialize the event logger and database"""
+        if self.db is not None:
+            return
         try:
             logger.info("📊 Initializing Event Logger...")
             
@@ -123,6 +128,17 @@ class EventLogger:
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # The original event row is the durable outbox. A delivery marker
+            # only appears after Memory acknowledges that specific source ID.
+            await self.db.execute("""
+                CREATE TABLE IF NOT EXISTS memory_sync (
+                    event_id TEXT PRIMARY KEY,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at REAL NOT NULL DEFAULT 0,
+                    synced_at REAL
+                )
+            """)
             
             await self.db.commit()
             logger.info("✅ Database tables created/verified")
@@ -130,6 +146,57 @@ class EventLogger:
         except Exception as e:
             logger.error(f"❌ Error creating tables: {e}")
             raise
+
+    async def get_pending_memory_events(self, limit: int = 25) -> List[Dict[str, Any]]:
+        """Read due, unsent event rows in stable order, including old databases."""
+        if self.db is None:
+            await self.initialize()
+        async with self.db.execute("""
+            SELECT e.id, e.timestamp, e.device_id, e.source, e.event_type,
+                   e.data, e.location, e.session_id, e.confidence
+            FROM events e LEFT JOIN memory_sync m ON m.event_id = e.id
+            WHERE m.synced_at IS NULL AND COALESCE(m.next_attempt_at, 0) <= ?
+            ORDER BY e.created_at, e.id LIMIT ?
+        """, (time.time(), limit)) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            {
+                "id": row[0], "timestamp": row[1], "device_id": row[2],
+                "source": row[3], "event_type": row[4], "data": json.loads(row[5]),
+                "location": row[6], "session_id": row[7], "confidence": row[8],
+            }
+            for row in rows
+        ]
+
+    async def mark_memory_synced(self, event_ids: List[str]) -> None:
+        """Commit acknowledgements only after the remote receipt is checked."""
+        if not event_ids:
+            return
+        if self.db is None:
+            await self.initialize()
+        now = time.time()
+        await self.db.executemany("""
+            INSERT INTO memory_sync (event_id, synced_at) VALUES (?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET synced_at = excluded.synced_at
+        """, [(event_id, now) for event_id in event_ids])
+        await self.db.commit()
+
+    async def defer_memory_events(self, event_ids: List[str], delay_seconds: int = 30) -> None:
+        """Retain failures in SQLite and avoid retrying them in a tight loop."""
+        if not event_ids:
+            return
+        if self.db is None:
+            await self.initialize()
+        due = time.time() + delay_seconds
+        await self.db.executemany("""
+            INSERT INTO memory_sync (event_id, attempts, next_attempt_at)
+            VALUES (?, 1, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                attempts = memory_sync.attempts + 1,
+                next_attempt_at = excluded.next_attempt_at
+            WHERE memory_sync.synced_at IS NULL
+        """, [(event_id, due) for event_id in event_ids])
+        await self.db.commit()
     
     async def log_event(self, event: Dict[str, Any]):
         """Log an event to storage"""
@@ -431,20 +498,25 @@ class EventLogger:
             
             cutoff_date = (datetime.now() - timedelta(days=days)).isoformat()
             
-            # Count events to be deleted
-            async with self.db.execute(
-                "SELECT COUNT(*) FROM events WHERE timestamp < ?",
-                (cutoff_date,)
-            ) as cursor:
-                count_result = await cursor.fetchone()
-                count_to_delete = count_result[0] if count_result else 0
-            
-            if count_to_delete > 0:
-                # Delete old events
-                await self.db.execute(
-                    "DELETE FROM events WHERE timestamp < ?",
-                    (cutoff_date,)
+            if self.memory_sync_enabled:
+                # An unsent capture must survive retention until Memory
+                # acknowledges it, even after many days offline.
+                cursor = await self.db.execute("""
+                    DELETE FROM events WHERE timestamp < ? AND id IN (
+                        SELECT event_id FROM memory_sync WHERE synced_at IS NOT NULL
+                    )
+                """, (cutoff_date,))
+            else:
+                cursor = await self.db.execute(
+                    "DELETE FROM events WHERE timestamp < ?", (cutoff_date,)
                 )
+            count_to_delete = cursor.rowcount
+
+            if count_to_delete > 0:
+                await self.db.execute("""
+                    DELETE FROM memory_sync
+                    WHERE event_id NOT IN (SELECT id FROM events)
+                """)
                 
                 await self.db.commit()
                 logger.info(f"🧹 Cleaned up {count_to_delete} old events (older than {days} days)")
